@@ -1,0 +1,7 @@
+torch
+torchvision
+gradio
+pydicom
+opencv-python-headless
+numpy
+matplotlib
