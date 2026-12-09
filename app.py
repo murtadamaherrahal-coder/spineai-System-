@@ -1,10 +1,15 @@
-import os, cv2, pydicom
+import os, urllib.request, cv2, pydicom
 import numpy as np
 import torch
 import torch.nn as nn
 import torchvision.models as models
 import matplotlib.pyplot as plt
 import gradio as gr
+
+MODEL_URL = "https://github.com/murtadamaherrahal-coder/spineai-System-/releases/download/v1.0-spineai/SpineAI_Pro_Final.pth"
+if not os.path.exists("SpineAI_Pro_Final.pth"):
+    print("Downloading SpineAI_Pro_Final.pth from GitHub Releases...")
+    urllib.request.urlretrieve(MODEL_URL, "SpineAI_Pro_Final.pth")
 
 dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 bb = models.resnet34(weights=None)
@@ -69,7 +74,8 @@ def analyze_uploaded_dicoms(files):
         plt.tight_layout()
 
         is_severe = ("Moderate" in [p_c, p_l, p_r]) or ("Severe" in [p_c, p_l, p_r])
-        rep = ["="*60,
+        rep = [
+            "="*60,
             "SPINE-AI CLINICAL DECISION SUPPORT REPORT",
             "="*60,
             "\n[1] AI Severity Assessment (L4-L5 Lumbar Level):",
@@ -83,7 +89,7 @@ def analyze_uploaded_dicoms(files):
                 "  * ALERT: Significant Canal / Foraminal Narrowing Detected.",
                 "  * Phase 1 (Weeks 1-6 | Conservative): Maintain light activity, short-course NSAIDs (MD supervised), McKenzie physical therapy.",
                 "  * Phase 2 (>6 Weeks Persistent Radiculopathy): Consider Transforaminal Epidural Steroid Injection.",
-                "  * Phase 3 (Surgical Evaluation): Microdiscectomy / Decompression if conservative care fails (6-12 wks) or motor deficit progresses."
+"  * Phase 3 (Surgical Evaluation): Microdiscectomy / Decompression if conservative care fails (6-12 wks) or motor deficit progresses."
             ])
         else:
             rep.extend([
