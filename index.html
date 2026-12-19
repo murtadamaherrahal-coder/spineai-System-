@@ -46,6 +46,7 @@
   </style>
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.1/dist/ort.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dicom-parser@1.8.21/dist/dicomParser.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jpeg-lossless-decoder-js@2.0.5/release/current/lossless-min.js"></script>
 </head>
 <body>
   <div class="container">
@@ -176,7 +177,7 @@ async function initSpineAI() {
   if (ortSession) return true;
   const st = document.getElementById('statusMsg');
   try {
-    st.textContent = "⏳ جاري تهيئة نموذج SpineAI الحقيقي...";
+    st.textContent = "⏳ جاري تحميل محرك SpineAI الحقيقي (20.4 MB)...";
     st.style.color = "#60a5fa";
     ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.1/dist/";
     ortSession = await ort.InferenceSession.create('./spineai_full.onnx', { executionProviders: ['wasm'] });
@@ -184,14 +185,13 @@ async function initSpineAI() {
     st.style.color = "#34d399";
     return true;
   } catch (e) {
-    st.textContent = "⚠️ خطأ بتحميل النموذج: " + (e.message || e);
+    st.textContent = "⚠️ تعذر تحميل النموذج (تحقق من الإنترنت وحدّث الصفحة): " + (e.message || e);
     st.style.color = "#fbbf24";
     return false;
   }
 }
 window.addEventListener('load', initSpineAI);
 
-// دالة قراءة مزدوجة تتجاوز قيود نظام أندرويد تماماً
 function readFileBuffer(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -206,20 +206,13 @@ async function readAndroidSafe(input) {
   const raw = Array.from(input.files || []);
   if (!raw.length) return;
   st.textContent = "⏳ جاري استلام الشرائح...";
-  st.style.color = "#60a5fa";
   const temp = [];
   for (const f of raw) {
-    try {
-      const buf = await readFileBuffer(f);
-      temp.push({ name: f.name, type: f.type, buffer: buf });
-    } catch (err) {
-      st.textContent = "⚠️ متصفح الهاتف حظر الوصول للملف؛ افتح الملف من تطبيق (ملفاتي / My Files) وليس من التنزيلات الأخيرة.";
-      st.style.color = "#fbbf24";
-      return;
-    }
+    try { temp.push({ name: f.name, type: f.type, buffer: await readFileBuffer(f) }); }
+    catch (err) { st.textContent = "⚠️ افتح الملف من وحدة التخزين الداخلية (Downloads) وجرب مجدداً."; return; }
   }
   memoryFiles = temp;
-  st.textContent = `✅ تم استلام ${memoryFiles.length} شريحة بنجاح! اضغط الآن على بدء التحليل.`;
+  st.textContent = `✅ تم استلام ${memoryFiles.length} شريحة بنجاح! اضغط بدء التحليل.`;
   st.style.color = "#34d399";
 }
 
@@ -231,18 +224,35 @@ function softmax(arr) {
 async function drawFileToCanvas(fileObj, canvas) {
   const ctx = canvas.getContext('2d'); canvas.width = 400; canvas.height = 270;
   if (fileObj.name.toLowerCase().endsWith('.dcm') || !fileObj.type.startsWith('image/')) {
-    const bytes = new Uint8Array(fileObj.buffer), ds = dicomParser.parseDicom(bytes);
-    const r = ds.uint16('x00280010'), c = ds.uint16('x00280011'), bits = ds.uint16('x00280100') || 16, el = ds.elements.x7fe00010;
-    const px = bits === 16 ? new Uint16Array(bytes.buffer, el.dataOffset, el.length / 2) : new Uint8Array(bytes.buffer, el.dataOffset, el.length);
+    const bytes = new Uint8Array(fileObj.buffer);
+    const ds = dicomParser.parseDicom(bytes);
+    const r = ds.uint16('x00280010'), c = ds.uint16('x00280011');
+    const bits = ds.uint16('x00280100') || 16;
+    const el = ds.elements.x7fe00010;
+    let px;
+
+    if (el.encapsulatedPixelData && typeof jpeg !== 'undefined' && jpeg.lossless) {
+      const frameData = dicomParser.readEncapsulatedPixelDataFromFragments(ds, el, 0, el.fragments.length);
+      const decoder = new jpeg.lossless.Decoder();
+      const decoded = decoder.decode(frameData.buffer, frameData.byteOffset, frameData.byteLength);
+      px = bits === 16 ? new Uint16Array(decoded) : new Uint8Array(decoded);
+    } else {
+      px = bits === 16
+        ? new Uint16Array(bytes.buffer, el.dataOffset, el.length / 2)
+        : new Uint8Array(bytes.buffer, el.dataOffset, el.length);
+    }
+
     let mn = Infinity, mx = -Infinity;
     for (let i = 0; i < px.length; i++) { if (px[i] < mn) mn = px[i]; if (px[i] > mx) mx = px[i]; }
-    const rng = (mx - mn) || 1, tc = document.createElement('canvas'); tc.width = c; tc.height = r;
+    const rng = (mx - mn) || 1;
+    const tc = document.createElement('canvas'); tc.width = c; tc.height = r;
     const tctx = tc.getContext('2d'), id = tctx.createImageData(c, r);
     for (let i = 0; i < px.length; i++) {
       const v = Math.round(((px[i] - mn) / rng) * 255);
       id.data[i * 4] = v; id.data[i * 4 + 1] = v; id.data[i * 4 + 2] = v; id.data[i * 4 + 3] = 255;
     }
-    tctx.putImageData(id, 0, 0); ctx.fillStyle = "#000"; ctx.fillRect(0, 0, 400, 270); ctx.drawImage(tc, 0, 0, 400, 270);
+    tctx.putImageData(id, 0, 0);
+    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, 400, 270); ctx.drawImage(tc, 0, 0, 400, 270);
   } else {
     await new Promise(res => {
       const im = new Image(); im.onload = () => { ctx.drawImage(im, 0, 0, 400, 270); res(); };
@@ -250,6 +260,7 @@ async function drawFileToCanvas(fileObj, canvas) {
     });
   }
 }
+
 
 function toTensor(src) {
   const rc = document.createElement('canvas'); rc.width = 224; rc.height = 224;
@@ -290,8 +301,54 @@ async function runAnalysis() {
     const dEl = document.getElementById('resDisc');
     dEl.textContent = maxS === 2 ? "انفتاق قرصي (Extrusion)" : (maxS === 1 ? "بروز قرصي (Protrusion)" : "طبيعي / طفيف");
     dEl.className = maxS === 2 ? "metric-val danger" : (maxS === 1 ? "metric-val" : "metric-val ok");
+
+    fillProtocols(pC, pL, pR, maxS);
     st.textContent = `✅ اكتمل التشخيص الحقيقي بنجاح (الشريحة: ${mid.name}).`; st.style.color = "#34d399";
   } catch (e) { st.textContent = "❌ خطأ: " + e.message; st.style.color = "#f87171"; }
+}
+
+function fillProtocols(pC, pL, pR, maxS) {
+  const vas = parseInt(document.getElementById('pVas').value) || 5;
+  const duration = document.getElementById('pDuration').value;
+  const weakness = document.getElementById('symWeakness').checked;
+  const redFlag = document.getElementById('symRedFlag').checked;
+  const isSevere = maxS === 2 || weakness || vas >= 8;
+  const isModerate = maxS === 1 || vas >= 6;
+
+  document.getElementById('levelsTable').innerHTML =
+    "<tr><td><strong>L3 – L4</strong></td><td>" + (pC.idx > 0 ? "تضيق مركزي مرصود" : "طبيعي") + "</td><td>" + SEV[pC.idx] + "</td><td>" + (pC.idx > 0 ? "تضيق كيس السحايا" : "لا يوجد") + "</td><td>مراقبة</td></tr>" +
+    "<tr><td><strong>L4 – L5</strong></td><td>" + (maxS > 0 ? "انفتاق / تضيق قرصي" : "بروز طفيف") + "</td><td>أيسر: " + pL.conf + "% | أيمن: " + pR.conf + "%</td><td>" + (pL.idx > 0 ? "انضغاط جذر L5 الأيسر " : "") + (pR.idx > 0 ? "انضغاط جذر L5 الأيمن" : (pL.idx === 0 ? "لا يوجد" : "")) + "</td><td>" + (maxS > 0 ? "بؤرة الإصابة الرئيسية" : "مستقر") + "</td></tr>" +
+    "<tr><td><strong>L5 – S1</strong></td><td>" + (maxS === 2 ? "تبدلات تنكسية مرافقة" : "سليم") + "</td><td>طبيعية</td><td>لا يوجد</td><td>مستقر</td></tr>";
+
+  const medUl = document.getElementById('medList'); medUl.innerHTML = "";
+  ((isSevere || isModerate) ? [
+    "الخط الأول: مضادات الالتهاب غير الستيرويدية (NSAIDs) بجرعة مضبوطة لمدة 7–10 أيام مع واقي معدي.",
+    "الألم العصبي الجذري: إضافة بريغابالين (Pregabalin) أو غابابنتين ليلاً لتخفيف التهيج العصبي.",
+    "التداخل الموجه: " + (duration !== 'acute' ? "يوصى بحقن الستيرويد فوق الجافية عبر الثقبة العصبية (TFESI) تحت التوجيه الشعاعي." : "تأجيل الحقن لما بعد الأسبوع السادس في حال عدم التحسن."),
+    "الاستشارة الجراحية: " + (weakness || maxS === 2 ? "مطلوبة للتقييم الجراحي بسبب شدة الانضغاط أو الضعف الحركي." : "تُقيم في حال استمرار الألم المعند لأكثر من 6–12 أسبوعاً.")
+  ] : [
+    "التسكين عند اللزوم: باراسيتامول أو إيبوبروفين لفترة قصيرة عند اشتداد الألم.",
+    "مرخيات عضلية: يمكن استخدام مرخي عضلي خفيف مساءً لمدة 5 أيام لتخفيف التشنج العضلي القطني."
+  ]).forEach(txt => { const li = document.createElement("li"); li.textContent = txt; medUl.appendChild(li); });
+
+  const physioUl = document.getElementById('physioList'); physioUl.innerHTML = "";
+  [
+    "تمارين ماكنزي (McKenzie Extension): تمارين البسط القطني التدريجي لتخفيف الضغط الخلفي على القرص.",
+    "تقوية الجذع (Core Stabilization): تمارين الثبات البطني والقطني (Bird-Dog & Dead Bug) دون ثني العمود الفقري.",
+    "التمارين الممنوعة حالياً: تجنب تمارين لمس أصابع القدمين، القرفصاء بأوزان ثقيلة، والالتفاف المفاجئ للجذع."
+  ].forEach(txt => { const li = document.createElement("li"); li.textContent = txt; physioUl.appendChild(li); });
+
+  const lifeUl = document.getElementById('lifestyleList'); lifeUl.innerHTML = "";
+  [
+    "بيئة العمل والجلوس: استخدام وسادة لدعم التقعر القطني (Lumbar Support) والوقوف كل 30 دقيقة.",
+    "وضعية النوم: النوم على الجانب مع وضع وسادة بين الركبتين لتقليل الشد على جذور الأعصاب.",
+    "رفع الأشياء: ثني الركبتين وإبقاء الظهر مستقيماً وتجنب حمل أوزان تتجاوز 5 كغ خلال المرحلة الحالية."
+  ].forEach(txt => { const li = document.createElement("li"); li.textContent = txt; lifeUl.appendChild(li); });
+
+  const rfBox = document.getElementById('redFlagAlert');
+  rfBox.innerHTML = (redFlag || weakness)
+    ? "<strong>🚨 تنبيه طارئ عالي الخطورة:</strong> تم رصد مؤشرات سريرية خطيرة (ضعف حركي أو أعراض متلازمة ذيل الفرس). <strong>يجب تحويل المريض فوراً إلى قسم الطوارئ وجراحة الأعصاب</strong> لإجراء تقييم جراحي عاجل ومنع التلف العصبي الدائم."
+    : "<strong>[!] علامات الخطر الحمراء (Red Flags):</strong> يجب التوجه للطوارئ فوراً في حال ظهور أي من الأعراض التالية مستقبلاً: احتباس البول أو البراز، فقدان الإحساس في منطقة السرج، أو تطور ضعف مفاجئ في حركة القدم.";
 }
 
 </script>
