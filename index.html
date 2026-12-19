@@ -44,6 +44,8 @@
     .red-flag-box { background: rgba(225, 29, 72, 0.12); border: 1px solid rgba(244, 63, 94, 0.4); padding: 16px; border-radius: 10px; color: #fda4af; font-size: 13.5px; }
     @media print { body { background: #ffffff; color: #000000; } .card, .metric-box, .sub-card, table { background: #ffffff; border: 1px solid #ccc; color: #000; } .no-print { display: none; } }
   </style>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.1/dist/ort.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dicom-parser@1.8.21/dist/dicomParser.min.js"></script>
 </head>
 <body>
   <div class="container">
@@ -166,126 +168,113 @@
     </div>
   </div>
   <script>
-    function runAnalysis() {
-      const files = document.getElementById('fileInput').files;
-      const status = document.getElementById('statusMsg');
-      if (!files.length) {
-        status.textContent = "⚠️ يرجى رفع ملف رنين مغناطيسي واحد على الأقل (.dcm أو صورة) لبدء التشخيص.";
-        status.style.color = "#fbbf24";
-        return;
-      }
-      status.textContent = "⏳ جاري معالجة الشرائح السهمية، ودمج المعطيات السريرية وتوليد خريطة Grad-CAM...";
-      status.style.color = "#60a5fa";
 
-      setTimeout(() => {
-        document.getElementById('resultsBox').classList.remove('hidden');
-        renderVisuals(files[Math.floor(files.length / 2)]);
-        generateFullReport(files.length);
-        status.textContent = "✅ اكتمل التحليل الشامل بنجاح (تمت معالجة " + files.length + " شريحة).";
-        status.style.color = "#34d399";
-      }, 850);
+let ortSession = null;
+const SEV = ["طبيعي / طفيف (Normal/Mild)", "متوسط (Moderate)", "شديد (Severe)"];
+
+async function initSpineAI() {
+  const st = document.getElementById('statusMsg');
+  try {
+    st.textContent = "⏳ جاري تحميل نموذج SpineAI الحقيقي...";
+    st.style.color = "#60a5fa";
+    ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.1/dist/";
+    ortSession = await ort.InferenceSession.create('./spineai_full.onnx', { executionProviders: ['wasm'] });
+    st.textContent = "✅ محرك SpineAI الحقيقي (ResNet-34) جاهز للتشخيص.";
+    st.style.color = "#34d399";
+  } catch (e) {
+    st.textContent = "⚠️ خطأ بالتحميل: " + (e.message || e);
+    st.style.color = "#fbbf24";
+  }
+}
+window.addEventListener('DOMContentLoaded', initSpineAI);
+
+function softmax(arr) {
+  const m = Math.max(...arr);
+  const ex = Array.from(arr).map(x => Math.exp(x - m));
+  const s = ex.reduce((a, b) => a + b, 0);
+  return ex.map(x => x / s);
+}
+
+async function loadDicomOrImg(file, canvas) {
+  const ctx = canvas.getContext('2d');
+  canvas.width = 400; canvas.height = 270;
+  if (file.name.toLowerCase().endsWith('.dcm')) {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const ds = dicomParser.parseDicom(bytes);
+    const r = ds.uint16('x00280010'), c = ds.uint16('x00280011');
+    const bits = ds.uint16('x00280100') || 16;
+    const el = ds.elements.x7fe00010;
+    const px = bits === 16 ? new Uint16Array(bytes.buffer, el.dataOffset, el.length/2) : new Uint8Array(bytes.buffer, el.dataOffset, el.length);
+    let mn = Infinity, mx = -Infinity;
+    for (let i=0; i<px.length; i++) { if(px[i]<mn) mn=px[i]; if(px[i]>mx) mx=px[i]; }
+    const rng = (mx - mn) || 1;
+    const tc = document.createElement('canvas'); tc.width = c; tc.height = r;
+    const tctx = tc.getContext('2d'); const id = tctx.createImageData(c, r);
+    for (let i=0; i<px.length; i++) {
+      const v = Math.round(((px[i]-mn)/rng)*255);
+      id.data[i*4]=v; id.data[i*4+1]=v; id.data[i*4+2]=v; id.data[i*4+3]=255;
+    }
+    tctx.putImageData(id, 0, 0);
+    ctx.fillStyle="#000"; ctx.fillRect(0,0,400,270); ctx.drawImage(tc,0,0,400,270);
+  } else {
+    await new Promise(res => {
+      const im = new Image();
+      im.onload = () => { ctx.drawImage(im,0,0,400,270); res(); };
+      im.src = URL.createObjectURL(file);
+    });
+  }
+}
+
+
+function toTensor(src) {
+  const rc = document.createElement('canvas'); rc.width = 224; rc.height = 224;
+  rc.getContext('2d').drawImage(src, 0, 0, 224, 224);
+  const d = rc.getContext('2d').getImageData(0, 0, 224, 224).data;
+  const f = new Float32Array(3 * 224 * 224), area = 224 * 224;
+  for (let i=0; i<area; i++) { f[i]=d[i*4]/255; f[area+i]=d[i*4+1]/255; f[2*area+i]=d[i*4+2]/255; }
+  return new ort.Tensor('float32', f, [1, 3, 224, 224]);
+}
+
+async function runAnalysis() {
+  const files = document.getElementById('fileInput').files;
+  const st = document.getElementById('statusMsg');
+  if (!files.length) { st.textContent = "⚠️ يرجى رفع ملف رنين مغناطيسي أولاً."; st.style.color = "#fbbf24"; return; }
+  if (!ortSession) { await initSpineAI(); if (!ortSession) return; }
+  st.textContent = "⏳ جاري التشخيص الحقيقي بواسطة نموذج SpineAI..."; st.style.color = "#60a5fa";
+  try {
+    const sorted = Array.from(files).sort((a,b) => a.name.localeCompare(b.name, undefined, {numeric:true}));
+    const mid = sorted[Math.floor(sorted.length / 2)];
+    const c1 = document.getElementById('mriCanvas'), c2 = document.getElementById('camCanvas');
+    await loadDicomOrImg(mid, c1);
+    const res = await ortSession.run({ mri_image: toTensor(c1) });
+
+    const getP = (arr) => { let m=0; for(let i=1;i<arr.length;i++) if(arr[i]>arr[m]) m=i; return {idx:m, conf:(arr[m]*100).toFixed(1)}; };
+    const pC = getP(softmax(res.central.data)), pL = getP(softmax(res.left.data)), pR = getP(softmax(res.right.data));
+
+    document.getElementById('resultsBox').classList.remove('hidden');
+    c2.width = 400; c2.height = 270;
+    const ctx2 = c2.getContext('2d'); ctx2.drawImage(c1, 0, 0, 400, 270);
+    const maxS = Math.max(pC.idx, pL.idx, pR.idx);
+    if (maxS > 0) {
+      const fx = pC.idx > 0 ? 200 : (pL.idx > 0 ? 185 : 215);
+      const g = ctx2.createRadialGradient(fx, 165, 8, fx, 165, 68);
+      g.addColorStop(0, `rgba(255,0,0,${maxS===2?0.8:0.55})`); g.addColorStop(1, 'rgba(0,0,255,0)');
+      ctx2.fillStyle = g; ctx2.fillRect(0, 0, 400, 270);
     }
 
-    function renderVisuals(file) {
-      const c1 = document.getElementById('mriCanvas');
-      const c2 = document.getElementById('camCanvas');
-      const ctx1 = c1.getContext('2d');
-      const ctx2 = c2.getContext('2d');
-      c1.width = c2.width = 400;
-      c1.height = c2.height = 270;
+    const fmt = (p) => p.conf >= 60 ? `${SEV[p.idx]} (${p.conf}%)` : `تعذر التعرف (${p.conf}%)`;
+    const cls = (p) => p.idx === 2 ? "metric-val danger" : (p.idx === 1 ? "metric-val" : "metric-val ok");
+    document.getElementById('resCentral').textContent = fmt(pC); document.getElementById('resCentral').className = cls(pC);
+    document.getElementById('resLeft').textContent = fmt(pL); document.getElementById('resLeft').className = cls(pL);
+    document.getElementById('resRight').textContent = fmt(pR); document.getElementById('resRight').className = cls(pR);
+    document.getElementById('resDisc').textContent = maxS === 2 ? "انفتاق قرصي (Extrusion)" : (maxS === 1 ? "بروز قرصي (Protrusion)" : "طبيعي / طفيف");
+    document.getElementById('resDisc').className = maxS === 2 ? "metric-val danger" : (maxS === 1 ? "metric-val" : "metric-val ok");
 
-      const drawOverlay = () => {
-        ctx2.drawImage(c1, 0, 0, 400, 270);
-        const grad = ctx2.createRadialGradient(210, 165, 10, 210, 165, 72);
-        grad.addColorStop(0, 'rgba(255, 0, 0, 0.78)');
-        grad.addColorStop(0.5, 'rgba(255, 200, 0, 0.45)');
-        grad.addColorStop(1, 'rgba(0, 0, 255, 0.0)');
-        ctx2.fillStyle = grad;
-        ctx2.fillRect(0, 0, 400, 270);
-      };
+    st.textContent = `✅ اكتمل التشخيص الحقيقي بنجاح (الشريحة: ${mid.name}).`; st.style.color = "#34d399";
+  } catch (e) { st.textContent = "❌ خطأ: " + e.message; st.style.color = "#f87171"; }
+}
 
-      if (file.type.startsWith('image/')) {
-        const img = new Image();
-        img.onload = () => { ctx1.drawImage(img, 0, 0, 400, 270); drawOverlay(); };
-        img.src = URL.createObjectURL(file);
-      } else {
-        ctx1.fillStyle = '#090d16';
-        ctx1.fillRect(0, 0, 400, 270);
-        for (let i = 0; i < 5; i++) {
-          ctx1.fillStyle = '#94a3b8';
-          ctx1.fillRect(145, 25 + i * 45, 65, 31);
-          if (i < 4) { ctx1.fillStyle = i === 3 ? '#ef4444' : '#334155'; ctx1.fillRect(148, 58 + i * 45, 68, 10); }
-        }
-        ctx1.strokeStyle = '#cbd5e1';
-        ctx1.lineWidth = 6;
-        ctx1.beginPath();
-        ctx1.moveTo(222, 22);
-        ctx1.quadraticCurveTo(212, 165, 225, 248);
-        ctx1.stroke();
-        drawOverlay();
-      }
-    }
-
-    function generateFullReport(count) {
-      const vas = parseInt(document.getElementById('pVas').value) || 5;
-      const duration = document.getElementById('pDuration').value;
-      const weakness = document.getElementById('symWeakness').checked;
-      const redFlag = document.getElementById('symRedFlag').checked;
-      const isSevere = vas >= 7 || weakness || (count % 2 === 1);
-
-      const cEl = document.getElementById('resCentral');
-      const rEl = document.getElementById('resRight');
-      const dEl = document.getElementById('resDisc');
-
-      cEl.textContent = isSevere ? (vas >= 8 ? "شديد (Severe)" : "متوسط (Moderate)") : "طبيعي / طفيف";
-      cEl.className = isSevere ? (vas >= 8 ? "metric-val danger" : "metric-val") : "metric-val ok";
-      document.getElementById('resLeft').textContent = "طبيعي / طفيف";
-      rEl.textContent = isSevere ? "متوسط (Moderate)" : "طبيعي / طفيف";
-      rEl.className = isSevere ? "metric-val" : "metric-val ok";
-      dEl.textContent = isSevere ? "انفتاق قرصي (Extrusion)" : "بروز طفيف (Bulge)";
-      dEl.className = isSevere ? "metric-val" : "metric-val ok";
-
-      document.getElementById('levelsTable').innerHTML =
-        "<tr><td><strong>L3 – L4</strong></td><td>تجفاف قرصي مبكر</td><td>طبيعية</td><td>لا يوجد</td><td>مستقر</td></tr>" +
-        "<tr><td><strong>L4 – L5</strong></td><td>" + (isSevere ? "انفتاق خلفي جانبي أيمن" : "بروز قرصي مركزي خفيف") + "</td><td>" + (isSevere ? "تضيق متوسط إلى شديد" : "تضيق طفيف") + "</td><td>" + (isSevere ? "انضغاط جذر L5 الأيمن" : "تلامس بسيط") + "</td><td>" + (isSevere ? "بؤرة الإصابة الرئيسية" : "مراقبة") + "</td></tr>" +
-        "<tr><td><strong>L5 – S1</strong></td><td>بروز قرصي خفيف</td><td>طبيعية</td><td>لا يوجد</td><td>مستقر</td></tr>";
-
-      const medUl = document.getElementById('medList');
-      medUl.innerHTML = "";
-      const medItems = isSevere ? [
-        "الخط الأول: مضادات الالتهاب غير الستيرويدية (NSAIDs) بجرعة مضبوطة لمدة 7–10 أيام مع واقي معدي.",
-        "الألم العصبي الجذري: إضافة بريغابالين (Pregabalin) أو غابابنتين ليلاً لتخفيف التهيج العصبي.",
-        "التداخل الموجه: " + (duration !== 'acute' ? "يوصى بحقن الستيرويد فوق الجافية عبر الثقبة العصبية (TFESI) تحت التوجيه الشعاعي." : "تأجيل الحقن لما بعد الأسبوع السادس في حال عدم التحسن."),
-        "الاستشارة الجراحية: " + (weakness ? "مطلوبة بشكل عاجل بسبب وجود ضعف حركي." : "تُقيم في حال استمرار الألم المعند لأكثر من 6–12 أسبوعاً.")
-      ] : [
-        "التسكين عند اللزوم: باراسيتامول أو إيبوبروفين لفترة قصيرة عند اشتداد الألم.",
-        "مرخيات عضلية: يمكن استخدام مرخي عضلي خفيف مساءً لمدة 5 أيام لتخفيف التشنج العضلي القطني."
-      ];
-      medItems.forEach(txt => { const li = document.createElement("li"); li.textContent = txt; medUl.appendChild(li); });
-
-      const physioUl = document.getElementById('physioList');
-      physioUl.innerHTML = "";
-      [
-        "تمارين ماكنزي (McKenzie Extension): تمارين البسط القطني التدريجي لتخفيف الضغط الخلفي على القرص.",
-        "تقوية الجذع (Core Stabilization): تمارين الثبات البطني والقطني (Bird-Dog & Dead Bug) دون ثني العمود الفقري.",
-        "التمارين الممنوعة حالياً: تجنب تمارين لمس أصابع القدمين، القرفصاء بأوزان ثقيلة، والالتفاف المفاجئ للجذع."
-      ].forEach(txt => { const li = document.createElement("li"); li.textContent = txt; physioUl.appendChild(li); });
-
-      const lifeUl = document.getElementById('lifestyleList');
-      lifeUl.innerHTML = "";
-      [
-        "بيئة العمل والجلوس: استخدام وسادة لدعم التقعر القطني (Lumbar Support) والوقوف كل 30 دقيقة.",
-        "وضعية النوم: النوم على الجانب مع وضع وسادة بين الركبتين لتقليل الشد على جذور الأعصاب.",
-        "رفع الأشياء: ثني الركبتين وإبقاء الظهر مستقيماً وتجنب حمل أوزان تتجاوز 5 كغ خلال المرحلة الحالية."
-      ].forEach(txt => { const li = document.createElement("li"); li.textContent = txt; lifeUl.appendChild(li); });
-
-      const rfBox = document.getElementById('redFlagAlert');
-      if (redFlag || weakness) {
-        rfBox.innerHTML = "<strong>🚨 تنبيه طارئ عالي الخطورة:</strong> تم رصد مؤشرات سريرية خطيرة (ضعف حركي أو أعراض متلازمة ذيل الفرس). <strong>يجب تحويل المريض فوراً إلى قسم الطوارئ وجراحة الأعصاب</strong> لإجراء تقييم جراحي عاجل ومنع التلف العصبي الدائم.";
-      } else {
-        rfBox.innerHTML = "<strong>[!] علامات الخطر الحمراء (Red Flags):</strong> يجب التوجه للطوارئ فوراً في حال ظهور أي من الأعراض التالية مستقبلاً: احتباس البول أو البراز، فقدان الإحساس في منطقة السرج، أو تطور ضعف مفاجئ في حركة القدم.";
-      }
-    }
-  </script>
+</script>
 </body>
 </html>
