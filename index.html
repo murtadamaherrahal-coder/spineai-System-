@@ -76,7 +76,7 @@
         </div>
         <div class="form-group">
           <label>ارفع شرائح الرنين المغناطيسي (.dcm / .png / .jpg)</label>
-          <input id="fileInput" onchange="saveFilesNow(this)" type="file" multiple accept=".dcm,.png,.jpg,.jpeg" />
+          <input id="fileInput" type="file" multiple accept="*/*" onchange="readAndroidSafe(this)" />
         </div>
       </div>
 
@@ -169,14 +169,14 @@
   </div>
   <script>
 
-let ortSession = null, savedFiles = [];
+let ortSession = null, memoryFiles = [];
 const SEV = ["طبيعي / طفيف (Normal/Mild)", "متوسط (Moderate)", "شديد (Severe)"];
 
 async function initSpineAI() {
   if (ortSession) return true;
   const st = document.getElementById('statusMsg');
   try {
-    st.textContent = "⏳ جاري تحميل نموذج SpineAI الحقيقي...";
+    st.textContent = "⏳ جاري تهيئة نموذج SpineAI الحقيقي...";
     st.style.color = "#60a5fa";
     ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.1/dist/";
     ortSession = await ort.InferenceSession.create('./spineai_full.onnx', { executionProviders: ['wasm'] });
@@ -191,18 +191,35 @@ async function initSpineAI() {
 }
 window.addEventListener('load', initSpineAI);
 
-async function saveFilesNow(input) {
+// دالة قراءة مزدوجة تتجاوز قيود نظام أندرويد تماماً
+function readFileBuffer(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+async function readAndroidSafe(input) {
   const st = document.getElementById('statusMsg');
   const raw = Array.from(input.files || []);
   if (!raw.length) return;
-  st.textContent = "⏳ جاري تجهيز الشريحة...";
+  st.textContent = "⏳ جاري استلام الشرائح...";
+  st.style.color = "#60a5fa";
   const temp = [];
   for (const f of raw) {
-    try { temp.push({ name: f.name, type: f.type, buffer: await f.arrayBuffer() }); }
-    catch (err) { st.textContent = "⚠️ انقل الملف لمجلد Downloads وجرب مجدداً."; return; }
+    try {
+      const buf = await readFileBuffer(f);
+      temp.push({ name: f.name, type: f.type, buffer: buf });
+    } catch (err) {
+      st.textContent = "⚠️ متصفح الهاتف حظر الوصول للملف؛ افتح الملف من تطبيق (ملفاتي / My Files) وليس من التنزيلات الأخيرة.";
+      st.style.color = "#fbbf24";
+      return;
+    }
   }
-  savedFiles = temp;
-  st.textContent = `✅ تم تجهيز ${savedFiles.length} ملف بنجاح. اضغط بدء التحليل.`;
+  memoryFiles = temp;
+  st.textContent = `✅ تم استلام ${memoryFiles.length} شريحة بنجاح! اضغط الآن على بدء التحليل.`;
   st.style.color = "#34d399";
 }
 
@@ -213,7 +230,7 @@ function softmax(arr) {
 
 async function drawFileToCanvas(fileObj, canvas) {
   const ctx = canvas.getContext('2d'); canvas.width = 400; canvas.height = 270;
-  if (fileObj.name.toLowerCase().endsWith('.dcm')) {
+  if (fileObj.name.toLowerCase().endsWith('.dcm') || !fileObj.type.startsWith('image/')) {
     const bytes = new Uint8Array(fileObj.buffer), ds = dicomParser.parseDicom(bytes);
     const r = ds.uint16('x00280010'), c = ds.uint16('x00280011'), bits = ds.uint16('x00280100') || 16, el = ds.elements.x7fe00010;
     const px = bits === 16 ? new Uint16Array(bytes.buffer, el.dataOffset, el.length / 2) : new Uint8Array(bytes.buffer, el.dataOffset, el.length);
@@ -244,12 +261,12 @@ function toTensor(src) {
 
 async function runAnalysis() {
   const st = document.getElementById('statusMsg'), inp = document.getElementById('fileInput');
-  if (!savedFiles.length && inp && inp.files && inp.files.length) await saveFilesNow(inp);
-  if (!savedFiles.length) { st.textContent = "⚠️ يرجى رفع ملف رنين مغناطيسي أولاً."; return; }
+  if (!memoryFiles.length && inp && inp.files && inp.files.length) await readAndroidSafe(inp);
+  if (!memoryFiles.length) { st.textContent = "⚠️ يرجى اختيار شريحة رنين مغناطيسي أولاً."; return; }
   if (!(await initSpineAI())) return;
-  st.textContent = "⏳ جاري التشخيص الحقيقي بواسطة نموذج SpineAI..."; st.style.color = "#60a5fa";
+  st.textContent = "⏳ جاري تحليل الشريحة بواسطة نموذج SpineAI الحقيقي..."; st.style.color = "#60a5fa";
   try {
-    const sorted = savedFiles.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    const sorted = memoryFiles.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     const mid = sorted[Math.floor(sorted.length / 2)];
     const c1 = document.getElementById('mriCanvas'), c2 = document.getElementById('camCanvas');
     await drawFileToCanvas(mid, c1);
