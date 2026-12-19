@@ -169,6 +169,26 @@
   </div>
   <script>
 
+
+let cachedFilesData = [];
+document.addEventListener('DOMContentLoaded', () => {
+  const inp = document.getElementById('fileInput');
+  if (inp) {
+    inp.addEventListener('change', async (e) => {
+      cachedFilesData = [];
+      const st = document.getElementById('statusMsg');
+      st.textContent = "⏳ جاري حفظ الشرائح في الذاكرة المؤقتة للمتصفح...";
+      st.style.color = "#60a5fa";
+      for (const f of e.target.files) {
+        const buf = await f.arrayBuffer();
+        cachedFilesData.push({ name: f.name, type: f.type, buffer: buf });
+      }
+      st.textContent = `✅ تم حفظ ${cachedFilesData.length} ملف بأمان، اضغط الآن على بدء التحليل.`;
+      st.style.color = "#34d399";
+    });
+  }
+});
+
 let ortSession = null;
 const SEV = ["طبيعي / طفيف (Normal/Mild)", "متوسط (Moderate)", "شديد (Severe)"];
 
@@ -221,7 +241,7 @@ async function loadDicomOrImg(file, canvas) {
     await new Promise(res => {
       const im = new Image();
       im.onload = () => { ctx.drawImage(im,0,0,400,270); res(); };
-      im.src = URL.createObjectURL(file);
+      im.src = URL.createObjectURL(new Blob([file.buffer], {type: file.type}));
     });
   }
 }
@@ -237,7 +257,7 @@ function toTensor(src) {
 }
 
 async function runAnalysis() {
-  const files = document.getElementById('fileInput').files;
+  const files = cachedFilesData;
   const st = document.getElementById('statusMsg');
   if (!files.length) { st.textContent = "⚠️ يرجى رفع ملف رنين مغناطيسي أولاً."; st.style.color = "#fbbf24"; return; }
   if (!ortSession) { await initSpineAI(); if (!ortSession) return; }
