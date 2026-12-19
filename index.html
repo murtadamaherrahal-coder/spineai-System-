@@ -180,7 +180,8 @@ document.addEventListener('DOMContentLoaded', () => {
       st.textContent = "⏳ جاري حفظ الشرائح في الذاكرة المؤقتة للمتصفح...";
       st.style.color = "#60a5fa";
       for (const f of e.target.files) {
-        const buf = await f.arrayBuffer();
+            const buf = file.buffer;
+      
         cachedFilesData.push({ name: f.name, type: f.type, buffer: buf });
       }
       st.textContent = `✅ تم حفظ ${cachedFilesData.length} ملف بأمان، اضغط الآن على بدء التحليل.`;
@@ -256,9 +257,10 @@ function toTensor(src) {
   return new ort.Tensor('float32', f, [1, 3, 224, 224]);
 }
 
-async function runAnalysis() {
-  const files = cachedFilesData;
-  const st = document.getElementById('statusMsg');
+async function runAnalysis() {  const st = document.getElementById('statusMsg');
+  const raw = document.getElementById('fileInput').files;
+  const files = cachedFilesData.length ? cachedFilesData : Array.from(raw);
+                              
   if (!files.length) { st.textContent = "⚠️ يرجى رفع ملف رنين مغناطيسي أولاً."; st.style.color = "#fbbf24"; return; }
   if (!ortSession) { await initSpineAI(); if (!ortSession) return; }
   st.textContent = "⏳ جاري التشخيص الحقيقي بواسطة نموذج SpineAI..."; st.style.color = "#60a5fa";
