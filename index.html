@@ -260,7 +260,6 @@
       for (let i = 0; i < area; i++) { f[i] = d[i * 4] / 255; f[area + i] = d[i * 4 + 1] / 255; f[2 * area + i] = d[i * 4 + 2] / 255; }
       return new ort.Tensor('float32', f, [1, 3, 224, 224]);
     }
-
     async function runAnalysis() {
       const st = document.getElementById('statusMsg');
       const inp = document.getElementById('fileInput');
@@ -350,3 +349,18 @@
         "التمارين الممنوعة حالياً: تجنب تمارين لمس أصابع القدمين، القرفصاء بأوزان ثقيلة، والالتفاف المفاجئ للجذع."
       ].forEach(txt => { const li = document.createElement("li"); li.textContent = txt; physioUl.appendChild(li); });
 
+      const lifeUl = document.getElementById('lifestyleList'); lifeUl.innerHTML = "";
+      [
+        "بيئة العمل والجلوس: استخدام وسادة لدعم التقعر القطني (Lumbar Support) والوقوف كل 30 دقيقة.",
+        "وضعية النوم: النوم على الجانب مع وضع وسادة بين الركبتين لتقليل الشد على جذور الأعصاب.",
+        "رفع الأشياء: ثني الركبتين وإبقاء الظهر مستقيماً وتجنب حمل أوزان تتجاوز 5 كغ خلال المرحلة الحالية."
+      ].forEach(txt => { const li = document.createElement("li"); li.textContent = txt; lifeUl.appendChild(li); });
+
+      const rfBox = document.getElementById('redFlagAlert');
+      rfBox.innerHTML = (redFlag || weakness)
+        ? "<strong>🚨 تنبيه طارئ عالي الخطورة:</strong> تم رصد مؤشرات سريرية خطيرة (ضعف حركي أو أعراض متلازمة ذيل الفرس). <strong>يجب تحويل المريض فوراً إلى قسم الطوارئ وجراحة الأعصاب</strong> لإجراء تقييم جراحي عاجل ومنع التلف العصبي الدائم."
+        : "<strong>[!] علامات الخطر الحمراء (Red Flags):</strong> يجب التوجه للطوارئ فوراً في حال ظهور أي من الأعراض التالية مستقبلاً: احتباس البول أو البراز، فقدان الإحساس في منطقة السرج، أو تطور ضعف مفاجئ في حركة القدم.";
+    }
+  </script>
+</body>
+</html>
