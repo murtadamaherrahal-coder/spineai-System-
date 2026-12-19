@@ -44,8 +44,10 @@
     .red-flag-box { background: rgba(225, 29, 72, 0.12); border: 1px solid rgba(244, 63, 94, 0.4); padding: 16px; border-radius: 10px; color: #fda4af; font-size: 13.5px; }
     @media print { body { background: #ffffff; color: #000000; } .card, .metric-box, .sub-card, table { background: #ffffff; border: 1px solid #ccc; color: #000; } .no-print { display: none; } }
   </style>
-<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.1/dist/ort.min.js"></script>
-<script src="https://unpkg.com"></script>
+
+
+<script src="https://jsdelivr.net"></script>
+<script src="https://jsdelivr.net"></script>
 </head>
 <body>
   <div class="container">
@@ -182,7 +184,7 @@
         status.textContent = "✅ محرك SpineAI الحقيقي (ResNet-34 Multi-Head) جاهز للتحليل السريري.";
         status.style.color = "#34d399";
       } catch (e) {
-        status.textContent = "⚠️ تعذر تحميل ملف النموذج تلقائياً، حدّث الصفحة (Ctrl+F5).";
+        status.textContent = "⚠️ السبب: " + (e.message || e);
         status.style.color = "#fbbf24";
       }
     }
